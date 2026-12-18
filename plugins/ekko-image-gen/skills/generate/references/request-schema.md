@@ -148,7 +148,13 @@ The API may accept a requested tier while returning different actual pixel dimen
 
 Every saved file also reports `format`, the MIME type detected from its bytes, and its extension follows those bytes. A field passed through `extraParams` that asks for another format cannot change what a service actually returns.
 
-SVG and animated GIF output are intentionally not supported. Only GPT Image 2.6 offers them, tested gateways refuse or silently downgrade them, and other providers do not offer them at all.
+An animated GIF is requested per job with `"extraParams": { "output_format": "gif" }`. The runner has no GIF-specific code: it passes the field through, and when the service returns GIF bytes the file is saved as `.gif` with `format: "image/gif"`. Whether the service honors the field varies: it may return a looping multi-frame GIF, refuse the request, or return a still PNG, so check `format` before calling the result an animation. Frame count, frame size, and timing are the service's choice.
+
+```json
+{ "id": "loading-spinner", "prompt": "...", "outputDir": "D:/game/Assets/UI", "extraParams": { "output_format": "gif" } }
+```
+
+SVG output is intentionally not supported: tested gateways refuse it or silently return a raster image, and most providers do not offer it.
 
 ## Provider-specific fields
 

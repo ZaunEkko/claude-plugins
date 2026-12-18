@@ -3,7 +3,7 @@ name: generate
 description: This skill should be used when the user asks to "生成图片", "文生图", "图生图", "根据这张图修改", "创建游戏素材", "生成前端图片资源", "批量生成素材", "打开刚才生成的图片", or invokes `/ekko-image-gen:generate`. It plans context-aware output locations, accepts images pasted into the current Claude Code message, coordinates parallel image-worker agents, reviews generated files, and returns absolute paths plus temporary loopback HTTP preview links that terminal users can Ctrl/Cmd+click without an automatic GUI launch.
 argument-hint: "<图片需求；可附图，也可说明输出目录、尺寸、数量或风格>"
 allowed-tools: Read, Glob, Grep, Bash, Agent
-version: 0.1.19
+version: 0.1.20
 ---
 
 # Generate images with an OpenAI-compatible service
@@ -124,11 +124,17 @@ Supported UI-derived presets are documented in `references/request-schema.md`. P
 
 ### Provider-specific request fields
 
-Providers differ in which extra request fields they accept, and many accept none. Never add one on your own initiative, and never carry a field documented by one provider to another endpoint: a field the service does not know can fail the whole request. Use `extraParams` only when the user says their service supports a field, Leave quality-related fields unset by default so the service applies its own default, which for GPT Image 2.6 `complexity` is the most careful `high`; never lower one on your own. When the user wants a speed or quality trade-off, set it on that specific job, never in the user configuration, where it would pin every future image. The runner passes those fields through untouched and lists their names in `extraParamNames`.
+Providers differ in which extra request fields they accept, and many accept none. Never add one on your own initiative, and never carry a field documented by one provider to another endpoint: a field the service does not know can fail the whole request. Use `extraParams` only when the user says their service supports a field, or for an animated GIF the user asked for (see below). Leave quality-related fields unset by default so the service applies its own default, which for GPT Image 2.6 `complexity` is the most careful `high`; never lower one on your own. When the user wants a speed or quality trade-off, set it on that specific job, never in the user configuration, where it would pin every future image. The runner passes those fields through untouched and lists their names in `extraParamNames`.
 
 Each saved file reports `format`, detected from its bytes. When the user expected a different format, say which one actually arrived.
 
-This plugin does not produce SVG or animated GIF. When the user needs a vector asset, say so, and offer to write simple SVG markup directly instead of generating a raster image and calling it a vector.
+### Animated GIF
+
+When the user explicitly asks for an animated image or a GIF, set `extraParams: { "output_format": "gif" }` on that job only. This is the one provider field you may add without the user naming it, because the user asked for exactly what it produces. Never add it to still images and never put it in the user configuration.
+
+Whether an animation comes back is up to the service: some return a real multi-frame GIF, some refuse the request, and some silently return a still PNG. Read the saved file's `format`. When it is not `image/gif`, or the request was refused, tell the user their service did not produce an animation; do not retry with other formats and do not fake one by stitching stills. The service decides frame count, frame size, and timing (one tested gateway returns 9 frames at 416×416, 200 ms each, looping forever), so recommend GIF for short loops such as loading indicators, small effects, and animated stickers, not for frame-accurate sprite sheets or exact dimensions.
+
+This plugin does not produce SVG. When the user needs a vector asset, say so, and offer to write simple SVG markup directly instead of generating a raster image and calling it a vector.
 
 ## Choose direct or multi-agent execution
 
