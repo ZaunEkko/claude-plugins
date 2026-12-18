@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2.7.0 - 2026-12-18
+
+### Added
+
+- Bumped `ekko-image-gen` to `0.1.20`, which documents animated GIF output. When the user asks for an animation, the generate skill sets `extraParams: { "output_format": "gif" }` on that job only, and the runner already saves the returned bytes as `.gif` with `format: "image/gif"`. No runner code changed. The service decides whether an animation comes back and its frame count, size, and timing, so the skill checks `format` and reports a refusal or a still image instead of retrying with other formats. The image worker passes assigned `extraParams` through unchanged and reports the saved format. SVG remains unsupported.
+
 ## 2.6.2 - 2026-11-22
 
 ### Fixed
