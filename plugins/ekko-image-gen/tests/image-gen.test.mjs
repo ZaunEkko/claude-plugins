@@ -4,10 +4,12 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { deflateSync } from "node:zlib";
 
 import {
   declaredImageModels,
   imageDimensions,
+  imageHasAlpha,
   loadConfig,
   normalizeBaseUrl,
   listModels,
@@ -21,6 +23,41 @@ import {
 
 const PNG_BASE64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9WlB7t8AAAAASUVORK5CYII=";
 const PNG_BYTES = Buffer.from(PNG_BASE64, "base64");
+
+function pngChunk(type, data) {
+  const chunk = Buffer.alloc(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, "ascii");
+  data.copy(chunk, 8);
+  return chunk;
+}
+
+// Header-level fixture: chunk checksums stay zero because the runner never decodes pixels.
+function pngFixture(width, height, { colorType = 6, trns = false } = {}) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = colorType;
+  return Buffer.concat([
+    Buffer.from("89504e470d0a1a0a", "hex"),
+    pngChunk("IHDR", header),
+    ...(trns ? [pngChunk("PLTE", Buffer.alloc(3)), pngChunk("tRNS", Buffer.from([0]))] : []),
+    pngChunk("IDAT", deflateSync(Buffer.alloc(8))),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function losslessWebpFixture(width, height, alpha) {
+  const bytes = Buffer.alloc(26);
+  bytes.write("RIFF", 0, "ascii");
+  bytes.writeUInt32LE(18, 4);
+  bytes.write("WEBPVP8L", 8, "ascii");
+  bytes.writeUInt32LE(6, 16);
+  bytes[20] = 0x2f;
+  bytes.writeUInt32LE((width - 1) + (height - 1) * 2 ** 14 + (alpha ? 2 ** 28 : 0), 21);
+  return bytes;
+}
 
 async function temporaryDirectory(t) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "ekko-image-gen-test-"));
@@ -147,7 +184,7 @@ test("documents temporary loopback previews without automatic GUI launch", async
   const marketplaceEntry = marketplace.plugins.find(({ name }) => name === "ekko-image-gen");
   const combinedGuidance = [skill, worker, placement, readme, ...publicDocs].join("\n");
 
-  assert.equal(manifest.version, "0.1.20");
+  assert.equal(manifest.version, "0.1.21");
   assert.match(manifest.description, /temporary loopback HTTP preview links/u);
   assert.ok(marketplaceEntry);
   assert.match(marketplaceEntry.description, /temporary loopback HTTP preview links/u);
@@ -1532,6 +1569,104 @@ test("sends extraParams as form fields on image edits", async (t) => {
   assert.match(multipartBody, /name="input_fidelity"\r\n\r\nhigh\r\n/u);
 });
 
+test("uploads a mask as a file part next to the reference image", async (t) => {
+  const directory = await temporaryDirectory(t);
+  const mask = pngFixture(8, 6);
+  await fs.writeFile(path.join(directory, "photo.png"), pngFixture(8, 6, { colorType: 2 }));
+  await fs.writeFile(path.join(directory, "area.png"), mask);
+  let url = "";
+  let multipartBody = "";
+  const baseUrl = await startServer(t, async (request, response) => {
+    url = request.url;
+    multipartBody = (await readBody(request)).toString("latin1");
+    successResponse(response);
+  });
+  const settings = config(baseUrl, path.join(directory, "runtime"));
+
+  const result = await runJobs({
+    id: "masked",
+    prompt: "Replace the sky",
+    images: "photo.png",
+    mask: "area.png",
+    outputDir: "output",
+  }, { cwd: directory, config: settings });
+  assert.equal(result.status, "ok", JSON.stringify(result, null, 2));
+  assert.equal(url, "/v1/images/edits");
+  assert.match(multipartBody, /name="image"; filename="photo\.png"/u);
+  assert.match(multipartBody, /name="mask"; filename="area\.png"\r\nContent-Type: image\/png\r\n/u);
+  assert.ok(multipartBody.includes(mask.toString("latin1")));
+  assert.equal(result.jobs[0].maskUsed, true);
+  assert.equal(result.jobs[0].inputCount, 1);
+
+  const unmasked = await runJobs({
+    id: "unmasked",
+    prompt: "Replace the sky",
+    images: "photo.png",
+    outputDir: "output",
+  }, { cwd: directory, config: settings });
+  assert.doesNotMatch(multipartBody, /name="mask"/u);
+  assert.equal(unmasked.jobs[0].maskUsed, false);
+});
+
+test("rejects unusable masks before contacting the service", async (t) => {
+  const directory = await temporaryDirectory(t);
+  let requests = 0;
+  const baseUrl = await startServer(t, (request, response) => {
+    requests += 1;
+    successResponse(response);
+  });
+  const settings = config(baseUrl, path.join(directory, "runtime"));
+  await fs.writeFile(path.join(directory, "photo.png"), pngFixture(8, 6));
+  await fs.writeFile(path.join(directory, "opaque.png"), pngFixture(8, 6, { colorType: 2 }));
+  await fs.writeFile(path.join(directory, "small.png"), pngFixture(4, 6));
+  await fs.writeFile(path.join(directory, "area.webp"), losslessWebpFixture(8, 6, true));
+
+  for (const [mask, pattern] of [
+    ["opaque.png", /no alpha channel/u],
+    ["small.png", /mask is 4x6, but the first reference image is 8x6/u],
+    ["area.webp", /must be a PNG/u],
+  ]) {
+    const result = await runJobs({
+      id: "masked",
+      prompt: "x",
+      images: "photo.png",
+      mask,
+      outputDir: "output",
+    }, { cwd: directory, config: settings });
+    assert.equal(result.jobs[0].status, "error");
+    assert.equal(result.jobs[0].error.code, "invalid_image");
+    assert.match(result.jobs[0].error.message, pattern);
+  }
+  assert.equal(requests, 0);
+
+  const reject = (job, pattern) => assert.throws(
+    () => normalizeRequest({ id: "x", prompt: "x", ...job }, settings, { cwd: directory }),
+    pattern,
+  );
+  reject({ mask: "area.png" }, /mask requires a reference image/u);
+  reject({ images: "photo.png", mask: ["a.png", "b.png"] }, /mask must be a single image/u);
+  reject({ images: "photo.png", mask: " " }, /must not be empty/u);
+});
+
+test("reads transparency and lossless WebP dimensions from file headers", () => {
+  assert.equal(imageHasAlpha(pngFixture(2, 2)), true);
+  assert.equal(imageHasAlpha(pngFixture(2, 2, { colorType: 2 })), false);
+  assert.equal(imageHasAlpha(pngFixture(2, 2, { colorType: 3 })), false);
+  assert.equal(imageHasAlpha(pngFixture(2, 2, { colorType: 3, trns: true })), true);
+  assert.equal(imageHasAlpha(losslessWebpFixture(1536, 1024, true)), true);
+  assert.equal(imageHasAlpha(losslessWebpFixture(1536, 1024, false)), false);
+  assert.equal(imageHasAlpha(Buffer.from("ffd8ffe0", "hex")), false);
+  assert.equal(imageHasAlpha(Buffer.from("GIF89a", "ascii")), null);
+  assert.deepEqual(
+    imageDimensions(losslessWebpFixture(1536, 1024, true)),
+    { width: 1536, height: 1024 },
+  );
+  assert.deepEqual(
+    imageDimensions(losslessWebpFixture(16384, 16384, true)),
+    { width: 16384, height: 16384 },
+  );
+});
+
 test("rejects reserved, malformed, and structured edit extraParams", async (t) => {
   const directory = await temporaryDirectory(t);
   const settings = config("http://localhost:3050/v1", path.join(directory, "runtime"));
@@ -1539,7 +1674,7 @@ test("rejects reserved, malformed, and structured edit extraParams", async (t) =
     () => normalizeRequest({ id: "x", prompt: "x", ...job }, settings, { cwd: directory }),
     pattern,
   );
-  for (const name of ["model", "prompt", "n", "size", "quality", "history_disabled", "image", "Image[]"]) {
+  for (const name of ["model", "prompt", "n", "size", "quality", "history_disabled", "image", "Image[]", "mask", "mask[]"]) {
     reject({ extraParams: { [name]: "x" } }, /is set by the runner and cannot be overridden/u);
   }
   reject({ extraParams: "complexity=low" }, /must be an object of provider-specific request fields/u);

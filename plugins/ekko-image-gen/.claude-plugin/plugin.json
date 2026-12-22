@@ -1,7 +1,7 @@
 {
   "name": "ekko-image-gen",
-  "version": "0.1.20",
-  "description": "Context-aware image generation, including animated GIF where the provider supports it, with visual review, absolute paths, and temporary loopback HTTP preview links without automatic GUI launch.",
+  "version": "0.1.21",
+  "description": "Context-aware image generation, including masked edits, and transparent backgrounds and animated GIF where the provider supports them, with visual review, absolute paths, and temporary loopback HTTP preview links without automatic GUI launch.",
   "author": {
     "name": "ZaunEkko",
     "url": "https://github.com/ZaunEkko"

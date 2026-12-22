@@ -83,6 +83,8 @@ const RESERVED_REQUEST_FIELDS = new Set([
   "history_disabled",
   "image",
   "image[]",
+  "mask",
+  "mask[]",
 ]);
 const MULTI_IMAGE_REJECTION_STATUSES = new Set([400, 422]);
 const MULTI_IMAGE_REJECTION_PARAM_PATTERN = /(?:^|\.)n$/u;
@@ -487,6 +489,19 @@ function normalizeJob(raw, index, config, cwd) {
     });
   }
 
+  const maskValues = normalizeImageValues(raw.mask);
+  if (maskValues.length > 1) {
+    throw new ImageGenError(`jobs[${index}].mask must be a single image`, {
+      code: "invalid_request",
+    });
+  }
+  if (maskValues.length > 0 && images.length === 0) {
+    throw new ImageGenError(
+      `jobs[${index}].mask requires a reference image; it marks the area of the first one to change`,
+      { code: "invalid_request" },
+    );
+  }
+
   // Job fields override config fields of the same name.
   const extraParams = {
     ...(config.extraParams ?? {}),
@@ -514,6 +529,7 @@ function normalizeJob(raw, index, config, cwd) {
     id,
     prompt,
     images: images.map(normalizeImageSource),
+    mask: maskValues.length > 0 ? normalizeImageSource(maskValues[0]) : null,
     outputDir,
     outputName: sanitizeBaseName(outputName, id),
     models,
@@ -586,9 +602,13 @@ export function imageDimensions(bytes, mime = detectImageMime(bytes)) {
   if (mime === "image/bmp" && bytes.length >= 26) {
     return { width: Math.abs(bytes.readInt32LE(18)), height: Math.abs(bytes.readInt32LE(22)) };
   }
-  if (mime === "image/webp" && bytes.length >= 30) {
+  if (mime === "image/webp" && bytes.length >= 25) {
     const chunk = bytes.subarray(12, 16).toString("ascii");
-    if (chunk === "VP8X") {
+    if (chunk === "VP8L") {
+      const header = bytes.readUInt32LE(21);
+      return { width: 1 + (header & 0x3fff), height: 1 + ((header >>> 14) & 0x3fff) };
+    }
+    if (chunk === "VP8X" && bytes.length >= 30) {
       return {
         width: 1 + bytes.readUIntLE(24, 3),
         height: 1 + bytes.readUIntLE(27, 3),
@@ -625,6 +645,44 @@ export function imageDimensions(bytes, mime = detectImageMime(bytes)) {
     }
   }
   return { width: null, height: null };
+}
+
+// Whether the file carries transparency information, read from its header.
+// true does not prove that any pixel is transparent; false proves none is.
+// null means the format is not inspected.
+export function imageHasAlpha(bytes, mime = detectImageMime(bytes)) {
+  if (mime === "image/jpeg") {
+    return false;
+  }
+  if (mime === "image/png" && bytes.length >= 26) {
+    if (bytes[25] === 4 || bytes[25] === 6) {
+      return true;
+    }
+    // Other color types declare transparency in a tRNS chunk before the pixels.
+    let offset = 8;
+    while (offset + 8 <= bytes.length) {
+      const chunk = bytes.subarray(offset + 4, offset + 8).toString("ascii");
+      if (chunk === "tRNS") {
+        return true;
+      }
+      if (chunk === "IDAT") {
+        break;
+      }
+      offset += 12 + bytes.readUInt32BE(offset);
+    }
+    return false;
+  }
+  if (mime === "image/webp" && bytes.length >= 25) {
+    const chunk = bytes.subarray(12, 16).toString("ascii");
+    if (chunk === "VP8X") {
+      return (bytes[20] & 0x10) !== 0;
+    }
+    if (chunk === "VP8L") {
+      return (bytes[24] & 0x10) !== 0;
+    }
+    return chunk === "VP8 " ? false : null;
+  }
+  return null;
 }
 
 function extensionForMime(mime) {
@@ -778,6 +836,31 @@ async function loadImageBytes(image, config, fetchImpl, cwd) {
     mime,
     name: sanitizeBaseName(parsedName.name, "reference-image") + extensionForMime(mime),
   };
+}
+
+// A service may ignore an unusable mask and repaint the whole image, so check
+// it here instead of relying on an upstream error.
+function validateMask(mask, reference) {
+  if (mask.mime !== "image/png") {
+    throw new ImageGenError("mask must be a PNG image", { code: "invalid_image" });
+  }
+  if (!imageHasAlpha(mask.bytes, mask.mime)) {
+    throw new ImageGenError(
+      "mask has no alpha channel; the area to change must be transparent, not black or white",
+      { code: "invalid_image" },
+    );
+  }
+  const maskSize = imageDimensions(mask.bytes, mask.mime);
+  const imageSize = imageDimensions(reference.bytes, reference.mime);
+  if (
+    imageSize.width !== null &&
+    (maskSize.width !== imageSize.width || maskSize.height !== imageSize.height)
+  ) {
+    throw new ImageGenError(
+      `mask is ${maskSize.width}x${maskSize.height}, but the first reference image is ${imageSize.width}x${imageSize.height}; they must match`,
+      { code: "invalid_image" },
+    );
+  }
 }
 
 async function removeStaleSlot(slotPath, staleMs) {
@@ -1243,7 +1326,7 @@ function generationBody(job, model, count) {
   return body;
 }
 
-function editBody(job, inputs, model, count) {
+function editBody(job, inputs, mask, model, count) {
   const form = new FormData();
   form.append("model", model);
   form.append("prompt", job.prompt);
@@ -1257,10 +1340,13 @@ function editBody(job, inputs, model, count) {
   for (const input of inputs) {
     form.append(imageField, new Blob([input.bytes], { type: input.mime }), input.name);
   }
+  if (mask) {
+    form.append("mask", new Blob([mask.bytes], { type: mask.mime }), mask.name);
+  }
   return form;
 }
 
-async function requestImageChunk(job, inputs, mode, model, count, config, fetchImpl) {
+async function requestImageChunk(job, inputs, mask, mode, model, count, config, fetchImpl) {
   const responseLimitBytes = jsonResponseLimit(config, count);
   return mode === "generate"
     ? callApi(
@@ -1275,7 +1361,7 @@ async function requestImageChunk(job, inputs, mode, model, count, config, fetchI
       )
     : callApi(
         "/images/edits",
-        () => ({ body: editBody(job, inputs, model, count) }),
+        () => ({ body: editBody(job, inputs, mask, model, count) }),
         config,
         fetchImpl,
         responseLimitBytes,
@@ -1402,6 +1488,7 @@ async function persistResponse(
           : dimensions.width === requested.width && dimensions.height === requested.height,
         // Detected from the saved bytes, so it reports what actually arrived.
         format: resolved.mime,
+        hasAlpha: imageHasAlpha(resolved.bytes, resolved.mime),
       });
     } catch (error) {
       throw new ImageGenError(error.message, {
@@ -1465,6 +1552,7 @@ function buildJobResult(
     quality: job.quality,
     extraParamNames: Object.keys(job.extraParams ?? {}),
     inputCount,
+    maskUsed: job.mask !== null,
     requestedCount: job.count,
     returnedCount: files.length,
     requestCount: usageByRequest.length,
@@ -1491,6 +1579,10 @@ async function runJob(job, config, fetchImpl, cwd, runtime = {}) {
   const inputs = await Promise.all(
     job.images.map((image) => loadImageBytes(image, config, fetchImpl, cwd)),
   );
+  const mask = job.mask ? await loadImageBytes(job.mask, config, fetchImpl, cwd) : null;
+  if (mask) {
+    validateMask(mask, inputs[0]);
+  }
   const mode = inputs.length > 0 ? "edit" : "generate";
   const orderedModels = orderJobModels(job, runtime);
   if (orderedModels.length === 0) {
@@ -1521,6 +1613,7 @@ async function runJob(job, config, fetchImpl, cwd, runtime = {}) {
         return await requestImageChunk(
           job,
           inputs,
+          mask,
           mode,
           model,
           requestedCount,
@@ -1546,6 +1639,7 @@ async function runJob(job, config, fetchImpl, cwd, runtime = {}) {
         return requestImageChunk(
           job,
           inputs,
+          mask,
           mode,
           model,
           requestedCount,

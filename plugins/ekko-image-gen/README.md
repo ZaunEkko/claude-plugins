@@ -54,6 +54,8 @@ plugins/ekko-image-gen/
 - `quality` 支持 `auto / low / medium / high / xhigh / max`；`xhigh` 与 `max` 是 GPT Image 2.5 新增档位，早于 2.5 的服务会在上游拒绝
 - 服务商私有参数通过 `extraParams` 原样透传，插件不实现任何一家的私有字段；默认不发送任何额外字段，由服务商使用自己的默认值（例如 GPT Image 2.6 的 `complexity` 默认 `high`）；需要取舍时按 job 设置，只有每个请求都必须带的字段才写进配置。保存的文件按**实际字节**命名并报告 `format`
 - GIF 动图：用户明确要动图时，agent 只在该 job 上加 `extraParams.output_format = "gif"`；服务商返回 GIF 时存为 `.gif`，拒绝或退回静态图时如实报告。帧数、尺寸、节奏由服务商决定
+- 透明背景、WebP / JPEG、压缩率、改图保真：用户的要求明确对应时，agent 只在该 job 上加 `background`、`output_format`、`output_compression` 或 `input_fidelity`。结果里的 `format` 与 `hasAlpha` 按实际字节得出，用来核对服务商是否照做
+- 局部重绘：改图 job 可带 `mask`（带透明通道的 PNG，与第一张参考图同尺寸，透明区域为要修改的部分）；格式、透明通道或尺寸不符时在本地报 `invalid_image`，不发请求
 - 不支持 SVG：实测网关会拒绝或静默返回位图
 - 可配置的模型 fallback；较早的兼容服务也验证过 `plus-codex-gpt-image-2` 与 `codex-gpt-image-2`
 - 逻辑 `n` / `count` 范围 `1-4`；可按高级 provider cap、真实短返回，或上游对 `n` 参数的直接拒绝，自动拆成串行单图请求
