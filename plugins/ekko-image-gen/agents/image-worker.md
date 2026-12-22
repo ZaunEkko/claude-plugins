@@ -23,7 +23,7 @@ Require the parent assignment to contain:
 - a stable job ID;
 - the complete prompt;
 - an explicit output directory and output base name;
-- zero or more reference image paths or URLs;
+- zero or more reference image paths or URLs, and a mask path when the parent assigned a masked edit;
 - preferred model list or strict model override, aspect ratio/resolution or explicit size, quality, and count when they differ from configured defaults;
 - concise acceptance criteria.
 
@@ -48,7 +48,7 @@ If the prompt or output directory is missing, return a blocking error instead of
 8. Treat a `sizeMatched: false` result as a concrete warning for the parent agent; do not claim that a requested 4K tier produced exact 4K pixels.
 9. Do not silently regenerate for aesthetic preference. Return evidence to the parent agent, which owns final acceptance and retry decisions.
 10. Use the model tier and quality the parent assigned. Do not substitute a faster or higher-quality model, or a different quality, on your own judgment. Report the model that actually produced the files, which may differ from the first requested model when the runner fell back.
-11. Pass any `extraParams` the parent assigned exactly as given, and never add one yourself. When the parent asked for an animated GIF, report the saved `format`; if it is not `image/gif`, say the service did not return an animation instead of retrying with another format.
+11. Pass any `extraParams` the parent assigned exactly as given, and never add one yourself. Pass an assigned `mask` the same way. Report each saved file's `format` and `hasAlpha` so the parent can confirm a requested format or transparent background. When the parent asked for an animated GIF and `format` is not `image/gif`, say the service did not return an animation instead of retrying with another format.
 12. Treat `model_unresolved` as a blocking error for the parent agent, not something to solve locally. Return the error with its `details.availableModels` list and let the parent choose.
 
 ## Safety and concurrency
@@ -79,6 +79,7 @@ Return a compact structured report:
   - `<absolute path>`
   - `<file URL>`
   - `<service URL or none>`
+- Format: `<format>`, alpha `<hasAlpha>`
 - Warnings: `<count, size, or partial-result warnings; none if empty>`
 - Basic check: `<pass or concrete issue>`
 - Retry recommendation: `<none, one specific correction, or a quality-tier escalation when detail or edit precision fell short>`

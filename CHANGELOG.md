@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## 2.8.0 - 2026-12-22
+
+### Added
+
+- Bumped `ekko-image-gen` to `0.1.21`. Edit jobs accept a `mask`, a PNG whose transparent pixels mark the area of the first reference image to change. The runner uploads it as a file part and rejects a mask that is not a PNG, has no alpha channel, or differs in size with `invalid_image` before contacting the service. Results report `maskUsed`.
+- Saved files report `hasAlpha`, read from the PNG or WebP header, so an agent can tell a transparent image from an opaque one that shows a painted checkerboard.
+
+### Changed
+
+- The generate skill now sets `background`, `output_format`, `output_compression`, or `input_fidelity` on a job when the user's request asks for exactly what the field produces, as it already did for animated GIF. It checks `format` and `hasAlpha` afterwards and reports when the service ignored or refused the field.
+- `mask` and `mask[]` can no longer be passed through `extraParams`; use the job field.
+
+### Fixed
+
+- Lossless WebP files now report their dimensions, so `sizeMatched` is no longer `null` for them.
+
 ## 2.7.0 - 2026-12-18
 
 ### Added
