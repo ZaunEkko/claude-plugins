@@ -51,7 +51,7 @@
 
 画质由 Agent 按每张图决定，就像选模型档位一样：交付给你的素材默认用 `high`，只有明确是草稿或试风格时才降低。你也可以随时在会话里直接说，例如「这批都用 high」或「先出草稿就行」，Agent 会照此执行，直到你改口。要求最高画质时，Agent 只会在当前模型支持的情况下使用 `xhigh` / `max`；服务拒绝时退回 `high`，并告诉你实际用了哪一档。
 
-各家服务商支持的额外参数都不一样，有的还没有 GPT Image 2.6 模型，所以插件不内置任何一家的私有参数。默认不发送任何额外字段，由服务商使用自己的默认值；以 GPT Image 2.6 为例，`complexity` 默认就是 `high`，即最高的规划程度。插件不会主动降低任何与画质有关的参数。
+各家服务商支持的额外参数都不一样，有的还没有 GPT Image 2.6 模型，所以插件不内置任何一家的私有参数。除非你的要求明确对应某个标准参数（见下方“透明背景、格式与保真”），默认不发送任何额外字段，由服务商使用自己的默认值；以 GPT Image 2.6 为例，`complexity` 默认就是 `high`，即最高的规划程度。插件不会主动降低任何与画质有关的参数。
 
 确实想对某张图做取舍时，只写在那个 job 上：
 
@@ -60,6 +60,29 @@
 ```
 
 只有该服务**每个请求都必须带**的字段才适合写进配置文件的 `extraParams`。`complexity` 这类画质与速度的取舍不要写进配置，否则之后所有图片都会被固定在这个档位。`model`、`prompt`、`n`、`size`、`quality` 等由插件自己管理的字段不能通过它覆盖。结果里的 `format` 反映实际收到的格式，文件扩展名也按实际字节决定。
+
+## 透明背景、格式与保真
+
+直接用自然语言说就行，agent 会只在相关的图上加对应参数：
+
+| 你说 | 发送的参数 |
+|---|---|
+| 要透明背景、抠图、无底贴纸 | `background: "transparent"`，格式用 PNG（要 WebP 时用 WebP） |
+| 要 WebP / JPEG | `output_format: "webp"` / `"jpeg"` |
+| 压缩到某个程度、文件小一点 | `output_compression`（0–100，只对 WebP / JPEG 生效） |
+| 改图时人脸、标志、细节别变 | `input_fidelity: "high"` |
+
+JPEG 不支持透明，两样都要时 agent 会说明并改用 PNG 或 WebP。服务商可能照做、忽略或拒绝这些参数，所以结果会报告按实际字节判断的 `format` 和 `hasAlpha`：`hasAlpha` 为 `false` 就一定不是透明图，哪怕画面上画着棋盘格。格式或透明背景被拒绝时，agent 会告诉你，由你决定下一步。
+
+## 局部重绘
+
+改图时可以给一张蒙版，只修改指定区域：
+
+```json
+{ "id": "new-sky", "prompt": "把天空换成黄昏", "images": "photo.png", "mask": "sky-mask.png" }
+```
+
+蒙版是带透明通道的 PNG，尺寸与第一张参考图完全一致，**透明的部分会被修改**，不透明的部分保留。黑白图不能直接当蒙版。你也可以只描述区域，例如“只改右上角的招牌”，agent 会用本机已有的工具做一张蒙版，并告诉你它覆盖了哪里。蒙版不合规时插件在本地直接报错，不会发出请求。模型把蒙版当作引导，区域外仍可能有细微变化，agent 会对照原图说明。
 
 ## GIF 动图
 
@@ -158,6 +181,7 @@ claude plugin install ekko-image-gen@zaunekko --scope user
 - `unknown_parameter` 且消息指向 `n`：服务不接受单次多图，常见于把 Images API 转译成 Responses API `image_generation` 工具的网关。runner 会自动改用单图重发并记录告警；若仍失败，显式设置 `maxImagesPerRequest: 1`。
 - `model_not_found` 或提示模型在当前分组不可用：确认该 API Key 所属分组已开通图像模型。runner 会沿配置链尝试下一个模型，全部失败才报错，错误详情中的 `modelAttempts` 会列出每个模型的实际状态。
 - `quality must be auto, low, medium, high, xhigh, or max`：传入了不支持的画质值；`xhigh` 与 `max` 需要服务端支持 GPT Image 2.5。
+- `mask has no alpha channel` / `mask is ...; they must match`：蒙版没有透明通道，或尺寸与第一张参考图不同。重新导出带透明区域、同尺寸的 PNG。
 - 加了 `extraParams` 之后请求报错：该服务不认识这个字段。把它从配置里删掉即可；插件不会替你判断哪家支持哪个参数。
 - 点击预览链接无响应：确认终端允许 Ctrl/Cmd+点击普通 HTTP URL，并检查链接是否已超过 15 分钟；过期后可要求重新创建预览链接。
 - `preview_start_failed`：临时 loopback 服务未能启动；图片仍已成功生成，请使用绝对路径。

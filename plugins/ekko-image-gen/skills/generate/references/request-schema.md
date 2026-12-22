@@ -110,6 +110,7 @@ A single job object without `jobs` is accepted as shorthand.
 | `id` | no | Stable report ID; defaults to `image-job-N`. |
 | `images` | no | One local path, file URL, HTTP(S) URL, data URL, `{source,name}` object, or an array of those values. Presence selects image edit mode. |
 | `referenceImages` | no | Scalar-or-array alias appended to `images`. |
+| `mask` | no | One PNG with an alpha channel, given like a reference image. Requires a reference image and must match the pixel size of the first one. Transparent pixels mark the area to change. |
 | `outputDir` | recommended | Absolute or working-directory-relative destination. |
 | `outputName` | recommended | Base name without extension. |
 | `output` | no | Explicit file-like path; its directory and base name override the preceding fields. |
@@ -146,7 +147,7 @@ The runner validates uploaded bytes as PNG, JPEG, GIF, WebP, or BMP and refuses 
 
 The API may accept a requested tier while returning different actual pixel dimensions. Some gateways ignore `size` completely, returning their own fixed dimensions and orientation no matter which preset or exact `WIDTHxHEIGHT` value is sent; on those services a portrait request can come back as a landscape image, and the only way to steer composition is the prompt. Read `width`, `height`, `requestedWidth`, `requestedHeight`, and `sizeMatched` from every saved file instead of assuming the upstream honored the exact dimensions.
 
-Every saved file also reports `format`, the MIME type detected from its bytes, and its extension follows those bytes. A field passed through `extraParams` that asks for another format cannot change what a service actually returns.
+Every saved file also reports `format`, the MIME type detected from its bytes, and its extension follows those bytes. It reports `hasAlpha` as well, read from the PNG or WebP header: `false` proves the file has no transparency, `true` means it can hold transparency but not that any pixel is transparent, and `null` means the format is not inspected. A field passed through `extraParams` that asks for another format cannot change what a service actually returns.
 
 An animated GIF is requested per job with `"extraParams": { "output_format": "gif" }`. The runner has no GIF-specific code: it passes the field through, and when the service returns GIF bytes the file is saved as `.gif` with `format: "image/gif"`. Whether the service honors the field varies: it may return a looping multi-frame GIF, refuse the request, or return a still PNG, so check `format` before calling the result an animation. Frame count, frame size, and timing are the service's choice.
 
@@ -160,6 +161,8 @@ SVG output is intentionally not supported: tested gateways refuse it or silently
 
 Services differ in which extra request fields they accept: one may support GPT Image 2.6 `complexity`, another a seed, a style preset, or nothing at all. The runner implements none of them. `extraParams` passes any such field through untouched, so a new provider option needs a configuration line rather than a plugin release.
 
+Common fields from the OpenAI Images API that need no plugin support beyond this passthrough are `output_format` (`png`, `jpeg`, `webp`), `background` (`auto`, `transparent`, `opaque`), `output_compression` (`0-100`, for JPEG and WebP), and, for edits, `input_fidelity` (`low`, `high`). Services may honor, ignore, or refuse each one, so read `format` and `hasAlpha` from the result.
+
 By default nothing extra is sent and each service applies its own defaults; for GPT Image 2.6 that means `complexity` is `high`, the most careful planning. The plugin never lowers a quality-related field on its own.
 
 Set a trade-off on the one job that needs it:
@@ -171,7 +174,7 @@ Set a trade-off on the one job that needs it:
 - Put `extraParams` in the user configuration only for a field every request to that endpoint genuinely needs, such as one the provider requires. A quality or speed trade-off placed there would pin every future image, including those that should get the service's best effort.
 - A job field replaces a configuration field of the same name.
 - The runner validates only the shape: an object with non-empty field names. Whether a service accepts a field is the service's decision, and a rejection surfaces as an ordinary upstream error.
-- Fields the runner owns cannot be overridden: `model`, `prompt`, `n`, `size`, `quality`, `history_disabled`, `image`, and `image[]`. Use the dedicated job fields for those.
+- Fields the runner owns cannot be overridden: `model`, `prompt`, `n`, `size`, `quality`, `history_disabled`, `image`, `image[]`, `mask`, and `mask[]`. Use the dedicated job fields for those.
 - Image edits send fields as multipart form values, so values there must be strings, numbers, or booleans. Text-to-image requests accept any JSON value.
 - Results report the names that were sent in `extraParamNames`, never the values.
 
@@ -182,6 +185,7 @@ No extra field is sent unless one is configured, so a request without `extraPara
 - Jobs without references call `POST <baseUrl>/images/generations` with JSON.
 - Jobs with references call `POST <baseUrl>/images/edits` with multipart uploads.
 - A single edit reference uses the established `image` compatibility field; multiple references use repeated OpenAI-compatible `image[]` fields.
+- A `mask` is sent as one `mask` file part on the edit request. The runner checks that it is a PNG, has an alpha channel, and matches the first reference image's size, and returns `invalid_image` without contacting the service when it does not. The job result reports `maskUsed`.
 - Remote references are downloaded by the Claude Code host and uploaded as files. This makes host-local URLs usable even when the API runs inside a container.
 - The standard request omits the legacy `response_format` field. GPT Image models return `b64_json` by default, and the runner also supports API responses containing an image URL.
 - `timeoutMs` remains active through response-body consumption, not only until headers arrive.
@@ -244,7 +248,9 @@ If an upstream response returns fewer items than requested, the runner preserves
           "height": 1024,
           "requestedWidth": 1024,
           "requestedHeight": 1024,
-          "sizeMatched": true
+          "sizeMatched": true,
+          "format": "image/png",
+          "hasAlpha": false
         }
       ]
     }

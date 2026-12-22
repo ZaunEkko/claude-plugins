@@ -3,7 +3,7 @@ name: generate
 description: This skill should be used when the user asks to "生成图片", "文生图", "图生图", "根据这张图修改", "创建游戏素材", "生成前端图片资源", "批量生成素材", "打开刚才生成的图片", or invokes `/ekko-image-gen:generate`. It plans context-aware output locations, accepts images pasted into the current Claude Code message, coordinates parallel image-worker agents, reviews generated files, and returns absolute paths plus temporary loopback HTTP preview links that terminal users can Ctrl/Cmd+click without an automatic GUI launch.
 argument-hint: "<图片需求；可附图，也可说明输出目录、尺寸、数量或风格>"
 allowed-tools: Read, Glob, Grep, Bash, Agent
-version: 0.1.20
+version: 0.1.21
 ---
 
 # Generate images with an OpenAI-compatible service
@@ -47,7 +47,7 @@ Create a concise job specification for each independent asset:
 - stable ID and output base name;
 - complete prompt, including shared style constraints;
 - target directory selected from project context;
-- reference image list;
+- reference image list, and a `mask` when only part of the first reference may change;
 - model priority or a strict model override when needed;
 - aspect ratio, resolution tier, or explicit size;
 - quality chosen for this job as described in [Choose quality per job](#choose-quality-per-job), and count from 1 to 4;
@@ -124,17 +124,44 @@ Supported UI-derived presets are documented in `references/request-schema.md`. P
 
 ### Provider-specific request fields
 
-Providers differ in which extra request fields they accept, and many accept none. Never add one on your own initiative, and never carry a field documented by one provider to another endpoint: a field the service does not know can fail the whole request. Use `extraParams` only when the user says their service supports a field, or for an animated GIF the user asked for (see below). Leave quality-related fields unset by default so the service applies its own default, which for GPT Image 2.6 `complexity` is the most careful `high`; never lower one on your own. When the user wants a speed or quality trade-off, set it on that specific job, never in the user configuration, where it would pin every future image. The runner passes those fields through untouched and lists their names in `extraParamNames`.
+Providers differ in which extra request fields they accept, and many accept none. Never add one on your own initiative, and never carry a field documented by one provider to another endpoint: a field the service does not know can fail the whole request. Use `extraParams` only when the user says their service supports a field, or for one of the output requests listed below. Leave quality-related fields unset by default so the service applies its own default, which for GPT Image 2.6 `complexity` is the most careful `high`; never lower one on your own. When the user wants a speed or quality trade-off, set it on that specific job, never in the user configuration, where it would pin every future image. The runner passes those fields through untouched and lists their names in `extraParamNames`.
 
-Each saved file reports `format`, detected from its bytes. When the user expected a different format, say which one actually arrived.
+### Fields the user's request implies
+
+These are standard OpenAI Images API fields. Add one without the user naming it only when the request asks for exactly what it produces, or the target file plainly requires it, such as an existing `.webp` asset being replaced. Set it on that job only, never in the user configuration, and never on jobs the request does not cover.
+
+| The user asks for | Set in `extraParams` |
+|---|---|
+| A transparent background, a cutout, or a sticker without a background | `"background": "transparent"` with `"output_format": "png"`, or `"webp"` when they want WebP |
+| WebP or JPEG files | `"output_format": "webp"` or `"jpeg"` |
+| A compression level or a smaller file, together with WebP or JPEG | `"output_compression"`, an integer from 0 to 100; use the user's number, or about 80 when they only want it smaller |
+| An edit that must keep faces, logos, or fine detail of the reference | `"input_fidelity": "high"`, on edit jobs only |
+| An animated image or a GIF | `"output_format": "gif"`; see [Animated GIF](#animated-gif) |
+
+JPEG cannot be transparent. When the user asks for both, say so and use PNG or WebP. Still describe the transparent background in the prompt.
+
+Services may honor, ignore, or refuse these fields, so check the result instead of assuming:
+
+- `format` is detected from the saved bytes. When it differs from what the user asked for, say which format arrived.
+- `hasAlpha: false` proves the image is not transparent, even when it shows a checkerboard, which models sometimes paint. `hasAlpha: true` only means the file can hold transparency, so also look at the image. Never call a result transparent without both checks.
+- When the service refuses `input_fidelity`, run that job once more without it and say so. When it refuses a format or a transparent background, report the refusal and let the user decide, since a retry without the field would deliver something they did not ask for.
 
 ### Animated GIF
 
-When the user explicitly asks for an animated image or a GIF, set `extraParams: { "output_format": "gif" }` on that job only. This is the one provider field you may add without the user naming it, because the user asked for exactly what it produces. Never add it to still images and never put it in the user configuration.
+When the user explicitly asks for an animated image or a GIF, set `extraParams: { "output_format": "gif" }` on that job only. Never add it to still images.
 
 Whether an animation comes back is up to the service: some return a real multi-frame GIF, some refuse the request, and some silently return a still PNG. Read the saved file's `format`. When it is not `image/gif`, or the request was refused, tell the user their service did not produce an animation; do not retry with other formats and do not fake one by stitching stills. The service decides frame count, frame size, and timing (one tested gateway returns 9 frames at 416×416, 200 ms each, looping forever), so recommend GIF for short loops such as loading indicators, small effects, and animated stickers, not for frame-accurate sprite sheets or exact dimensions.
 
 This plugin does not produce SVG. When the user needs a vector asset, say so, and offer to write simple SVG markup directly instead of generating a raster image and calling it a vector.
+
+### Masked edits
+
+Set `mask` on an edit job when only one area of the first reference image may change. The mask is a PNG with an alpha channel and exactly the pixel size of that image: transparent pixels mark the area to change, opaque pixels are kept. The runner rejects a mask that is not a PNG, has no alpha channel, or differs in size before anything is sent.
+
+- Use the mask file the user supplies. When it is a black-and-white image, convert it to an alpha mask first, and confirm which color marks the area to change if that is unclear.
+- When the user describes the area instead, look at the image, write a mask covering that area into a temporary directory with a tool already available on the machine, and tell the user which area you covered. Do not install software for this; when no tool is available, ask for a mask or offer an unmasked edit.
+- Describe the wanted result in the prompt as well; the mask only says where.
+- The mask guides the model rather than locking pixels. Compare the result with the original and report visible changes outside the area.
 
 ## Choose direct or multi-agent execution
 
